@@ -15,10 +15,38 @@ const langName = (code) => catalog?.languages[code]?.name || code;
 const bandPill = (band) => `<span class="pill b-${band}">${{ new: 'NEW', partial: 'PARTIAL', memory: 'MEMORY' }[band]}</span>`;
 const statusPill = (s) => `<span class="pill s-${s}">${esc(String(s).replace('_', ' '))}</span>`;
 
+// ---------- per-browser access (no logins) ----------
+const store = {
+  get: (k) => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch { return {}; } },
+  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+};
+const myClients = () => store.get('dm.clients'); // { clientId: { token, company } }
+function rememberClient(id, token, company) {
+  const all = myClients();
+  all[id] = { ...all[id], token: token ?? all[id]?.token, company: company ?? all[id]?.company, at: all[id]?.at || Date.now() };
+  store.set('dm.clients', all);
+}
+function rememberJob(jobId, clientId) {
+  const all = store.get('dm.jobs');
+  all[jobId] = clientId;
+  store.set('dm.jobs', all);
+}
+function tokenForPath(path) {
+  let m = path.match(/^\/api\/clients\/(\w+)/);
+  if (m) return myClients()[m[1]]?.token;
+  m = path.match(/^\/api\/jobs\/(\w+)/);
+  if (m) return myClients()[store.get('dm.jobs')[m[1]]]?.token;
+}
+const accessLink = (id) => `${location.origin}/#/client/${id}?t=${encodeURIComponent(myClients()[id]?.token || '')}`;
+
 async function api(path, opts = {}) {
+  const headers = {};
+  if (opts.body && !(opts.body instanceof FormData)) headers['content-type'] = 'application/json';
+  const token = tokenForPath(path);
+  if (token) headers['x-client-token'] = token;
   const res = await fetch(path, {
     ...opts,
-    headers: opts.body && !(opts.body instanceof FormData) ? { 'content-type': 'application/json' } : undefined,
+    headers,
     body: opts.body && !(opts.body instanceof FormData) ? JSON.stringify(opts.body) : opts.body,
   });
   const json = await res.json().catch(() => ({}));
@@ -57,7 +85,14 @@ function poll(fn, ms) {
 async function route() {
   clearInterval(pollTimer);
   const token = ++routeToken;
-  const hash = location.hash.replace(/^#/, '') || '/';
+  let hash = location.hash.replace(/^#/, '') || '/';
+  // Access link: #/client/<id>?t=<token> -> store the token, then drop it from the URL.
+  const link = hash.match(/^\/client\/(\w+)\?t=([^&]+)/);
+  if (link) {
+    rememberClient(link[1], decodeURIComponent(link[2]));
+    history.replaceState(null, '', `#/client/${link[1]}`);
+    hash = `/client/${link[1]}`;
+  }
   try {
     if (!catalog) catalog = await api('/api/catalog');
     let m;
@@ -73,7 +108,7 @@ route();
 
 // ---------- home ----------
 async function homeView() {
-  const clients = await api('/api/clients');
+  const clients = Object.entries(myClients()).map(([id, c]) => ({ id, ...c })).sort((a, b) => (b.at || 0) - (a.at || 0));
   const r = catalog.perSecondCents['hi-IN'];
   const langs = Object.entries(catalog.languages);
   $app.innerHTML = `
@@ -126,20 +161,19 @@ async function homeView() {
     </form>
   </div>
 
-  ${clients.length ? `<div class="card section"><h2>Clients</h2><table>
-    <tr><th>Company</th><th>Country</th><th>Languages</th><th>Status</th></tr>
-    ${clients.map((c) => `<tr><td><a href="#/client/${c.id}">${esc(c.company)}</a></td><td>${esc(c.country || '')}</td>
-      <td>${c.languages.map(langName).join(', ')}</td><td>${statusPill(c.status)}</td></tr>`).join('')}
-  </table></div>` : ''}`;
+  ${clients.length ? `<div class="card section"><h2>Your clients</h2>
+    <p class="muted small">Only clients created in this browser are listed. Use "Copy access link" on a dashboard to open one elsewhere.</p>
+    <table>${clients.map((c) => `<tr><td><a href="#/client/${c.id}">${esc(c.company || c.id)}</a></td></tr>`).join('')}</table></div>` : ''}`;
 
   document.getElementById('onboard').addEventListener('submit', (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     busy(e.submitter, async () => {
-      const { checkoutUrl } = await api('/api/clients', {
+      const { id, token, company, checkoutUrl } = await api('/api/clients', {
         method: 'POST',
         body: { company: f.get('company'), email: f.get('email'), country: f.get('country'), languages: f.getAll('languages'), pack: f.get('pack') },
       });
+      rememberClient(id, token, company);
       location.href = checkoutUrl;
     });
   });
@@ -151,13 +185,16 @@ async function clientView(id, token) {
     const d = await api(`/api/clients/${id}`);
     if (token !== routeToken) return;
     const { client, billing, jobs, memory, activity } = d;
+    rememberClient(client.id, undefined, client.company);
+    for (const j of jobs) rememberJob(j.id, client.id);
     const keepForm = document.getElementById('newjob');
     const clockTxt = billing.clock ? new Date(billing.clock.frozenTime * 1000).toUTCString().replace(' GMT', ' UTC') : '';
     const html = `
     <div class="row spread">
       <div><h1>${esc(client.company)}</h1>
         <div class="row small muted">${statusPill(client.status)} <span>${esc(client.email)}</span> <span>· ${esc(client.country || '')}</span>
-        <span>· customer <span class="mono">${esc(client.stripeCustomerId || '')}</span></span></div></div>
+        <span>· customer <span class="mono">${esc(client.stripeCustomerId || '')}</span></span>
+        <button class="sm" id="copy-link" type="button">🔗 Copy access link</button></div></div>
       <div class="small muted" style="text-align:right">Test clock<br><b class="mono">${esc(clockTxt)}</b>
         ${billing.clock?.status === 'advancing' ? '<br><span class="spinner"></span> advancing…' : ''}</div>
     </div>
@@ -208,6 +245,10 @@ async function clientView(id, token) {
     if (keepForm) slot.replaceWith(keepForm);
     else slot.outerHTML = newJobForm(client);
     if (!keepForm) bindNewJob(client);
+    document.getElementById('copy-link')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(accessLink(id)); toast('Access link copied. Anyone with it can open this client.'); }
+      catch { prompt('Copy this access link:', accessLink(id)); }
+    });
     document.getElementById('close')?.addEventListener('click', (e) =>
       busy(e.currentTarget, async () => {
         await api(`/api/clients/${id}/close-month`, { method: 'POST' });
@@ -240,6 +281,7 @@ function bindNewJob(client) {
     fd.set('rush', e.target.rush.checked ? 'true' : 'false');
     busy(e.submitter, async () => {
       const { id } = await api(`/api/clients/${client.id}/jobs`, { method: 'POST', body: fd });
+      rememberJob(id, client.id);
       location.hash = `#/job/${id}`;
     });
   });
@@ -372,7 +414,7 @@ function playerSection(job, lang) {
       <p class="muted small">The dub track is stitched from Sarvam clips at each line's original timestamp. Press play on the video.</p>
       ${L?.mixUrl ? `<audio id="dub" src="${esc(L.mixUrl)}" preload="auto"></audio>` : ''}
       ${job.status === 'paid'
-        ? `<div class="row">${job.languages.map((l) => `<a class="btn" href="/api/jobs/${job.id}/download/${l}">⬇ ${langName(l)} master</a>`).join('')}</div>`
+        ? `<div class="row">${job.languages.map((l) => `<a class="btn" href="/api/jobs/${job.id}/download/${l}?t=${encodeURIComponent(myClients()[job.clientId]?.token || '')}">⬇ ${langName(l)} master</a>`).join('')}</div>`
         : `<p class="small muted">🔒 Final masters unlock when the invoice is paid.</p>`}
     </div></div></div>`;
 }

@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { db, save, newId, logActivity, MEDIA_DIR, UPLOAD_DIR } from './store.js';
 import { LANGUAGES, BANDS, RUSH, CREDIT_PACKS, APP_NAME, PARTIAL_THRESHOLD } from './config.js';
@@ -69,8 +70,28 @@ const wrap = (fn) => (req, res) =>
   });
 
 const notFound = (what) => Object.assign(new Error(`${what} not found`), { status: 404 });
-const getClient = (id) => db.clients[id] || (() => { throw notFound('Client'); })();
-const getJob = (id) => db.jobs[id] || (() => { throw notFound('Job'); })();
+const MAX_JOBS_PER_CLIENT = Number(process.env.MAX_JOBS_PER_CLIENT) || 10;
+
+// No logins: each client has a secret access token, kept by the browser that created it.
+function tokenOk(client, req) {
+  const given = req.get('x-client-token') || req.query.t || '';
+  if (!client?.accessToken || !given) return false;
+  const a = Buffer.from(String(given));
+  const b = Buffer.from(client.accessToken);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// Resolves req.client (and req.job for /api/jobs/:id routes) and checks the token.
+function requireClient(req, res, next) {
+  const job = req.params.jobId ? db.jobs[req.params.jobId] : null;
+  if (req.params.jobId && !job) return res.status(404).json({ error: 'Job not found' });
+  const client = db.clients[job ? job.clientId : req.params.id];
+  if (!client) return res.status(404).json({ error: 'Client not found' });
+  if (!tokenOk(client, req)) return res.status(403).json({ error: 'This client belongs to another browser. Open it with its access link.' });
+  req.client = client;
+  req.job = job;
+  next();
+}
 
 // ---------- Catalog ----------
 
@@ -84,10 +105,6 @@ app.get('/api/catalog', wrap(async (req, res) => {
 
 // ---------- Clients ----------
 
-app.get('/api/clients', (req, res) => {
-  res.json(Object.values(db.clients).sort((a, b) => b.createdAt - a.createdAt).map(({ id, company, country, status, languages }) => ({ id, company, country, status, languages })));
-});
-
 app.post('/api/clients', wrap(async (req, res) => {
   const { company, email, country, languages, pack } = req.body;
   if (!company || !email) throw new Error('Company and email are required');
@@ -97,12 +114,13 @@ app.post('/api/clients', wrap(async (req, res) => {
   const client = {
     id: newId('cli'), company, email, country: country || null, languages: langs, pack,
     status: 'pending_checkout', createdAt: Date.now(), invoices: {},
+    accessToken: crypto.randomBytes(18).toString('base64url'),
   };
   db.clients[client.id] = client;
   save();
   const url = await createClientCheckout(client);
   logActivity(client.id, 'app', `Client created. Sent to Stripe Checkout (${pack === 'none' ? 'save card' : CREDIT_PACKS[pack].name})`);
-  res.json({ id: client.id, checkoutUrl: url });
+  res.json({ id: client.id, token: client.accessToken, company: client.company, checkoutUrl: url });
 }));
 
 app.get('/checkout/return', async (req, res) => {
@@ -115,8 +133,8 @@ app.get('/checkout/return', async (req, res) => {
   }
 });
 
-app.get('/api/clients/:id', wrap(async (req, res) => {
-  const client = getClient(req.params.id);
+app.get('/api/clients/:id', requireClient, wrap(async (req, res) => {
+  const client = req.client;
   const billing = await billingSummary(client);
   const jobs = Object.values(db.jobs)
     .filter((j) => j.clientId === client.id)
@@ -125,8 +143,9 @@ app.get('/api/clients/:id', wrap(async (req, res) => {
       id, title, status, languages, rush, createdAt, quoteCents: quote?.totalCents, billedCents: billed?.totalCents,
     }));
   const memory = db.memory.filter((m) => m.clientId === client.id);
+  const { accessToken, ...publicClient } = client;
   res.json({
-    client,
+    client: publicClient,
     billing,
     jobs,
     memory: { active: memory.filter((m) => m.active).length, total: memory.length },
@@ -134,8 +153,8 @@ app.get('/api/clients/:id', wrap(async (req, res) => {
   });
 }));
 
-app.post('/api/clients/:id/close-month', wrap(async (req, res) => {
-  const client = getClient(req.params.id);
+app.post('/api/clients/:id/close-month', requireClient, wrap(async (req, res) => {
+  const client = req.client;
   if (!client.subscriptionId) throw new Error('Client has no subscription yet');
   await closeMonth(client);
   res.json({ ok: true });
@@ -152,8 +171,12 @@ const upload = multer({
   fileFilter: (req, file, cb) => cb(null, /^(video|audio)\//.test(file.mimetype)),
 });
 
-app.post('/api/clients/:id/jobs', upload.single('media'), wrap(async (req, res) => {
-  const client = getClient(req.params.id);
+app.post('/api/clients/:id/jobs', requireClient, (req, res, next) => {
+  const count = Object.values(db.jobs).filter((j) => j.clientId === req.client.id).length;
+  if (count >= MAX_JOBS_PER_CLIENT) return res.status(429).json({ error: `Demo limit: ${MAX_JOBS_PER_CLIENT} jobs per client. Start a new client to keep going.` });
+  next();
+}, upload.single('media'), wrap(async (req, res) => {
+  const client = req.client;
   if (client.status !== 'active') throw new Error('Finish onboarding (save a card) before ordering');
   if (!req.file) throw new Error('Attach a video or audio file (max 18 MB)');
   const languages = [].concat(req.body.languages || []).flatMap((l) => l.split(',')).filter((l) => LANGUAGES[l]);
@@ -169,9 +192,8 @@ app.post('/api/clients/:id/jobs', upload.single('media'), wrap(async (req, res) 
   res.json({ id: job.id });
 }));
 
-app.get('/api/jobs/:id', wrap(async (req, res) => {
-  const job = getJob(req.params.id);
-  const client = db.clients[job.clientId];
+app.get('/api/jobs/:jobId', requireClient, wrap(async (req, res) => {
+  const { job, client } = req;
   // Deep copy first: never strip fields from the stored job.
   const pub = JSON.parse(JSON.stringify(job));
   delete pub.videoFile;
@@ -182,35 +204,31 @@ app.get('/api/jobs/:id', wrap(async (req, res) => {
   res.json({ job: pub, client: { id: client.id, company: client.company } });
 }));
 
-app.post('/api/jobs/:id/approve-quote', wrap(async (req, res) => {
-  const job = getJob(req.params.id);
-  await approveQuote(db.clients[job.clientId], job);
+app.post('/api/jobs/:jobId/approve-quote', requireClient, wrap(async (req, res) => {
+  await approveQuote(req.client, req.job);
   res.json({ ok: true });
 }));
 
-app.post('/api/jobs/:id/decide', wrap(async (req, res) => {
-  const job = getJob(req.params.id);
+app.post('/api/jobs/:jobId/decide', requireClient, wrap(async (req, res) => {
+  const { job } = req;
   if (req.body.approvePassing) approvePassing(job);
   else decide(job, req.body.lang, Number(req.body.idx), req.body.decision);
   res.json({ ok: true });
 }));
 
-app.post('/api/jobs/:id/deliver', wrap(async (req, res) => {
-  const job = getJob(req.params.id);
-  await deliver(db.clients[job.clientId], job);
+app.post('/api/jobs/:jobId/deliver', requireClient, wrap(async (req, res) => {
+  await deliver(req.client, req.job);
   res.json({ ok: true });
 }));
 
-app.post('/api/jobs/:id/dispute', wrap(async (req, res) => {
-  const job = getJob(req.params.id);
-  const credit = await dispute(db.clients[job.clientId], job, req.body.lang, Number(req.body.idx), req.body.reason);
+app.post('/api/jobs/:jobId/dispute', requireClient, wrap(async (req, res) => {
+  const credit = await dispute(req.client, req.job, req.body.lang, Number(req.body.idx), req.body.reason);
   res.json({ ok: true, credit });
 }));
 
 // Final masters are released only once the invoice that billed them is paid.
-app.get('/api/jobs/:id/download/:lang', (req, res) => {
-  const job = db.jobs[req.params.id];
-  if (!job) return res.status(404).send('Not found');
+app.get('/api/jobs/:jobId/download/:lang', requireClient, (req, res) => {
+  const { job } = req;
   if (job.status !== 'paid') return res.status(402).send('Download unlocks when the invoice is paid.');
   const file = job.langs[req.params.lang]?.mixFile;
   if (!file) return res.status(404).send('No audio for that language');
