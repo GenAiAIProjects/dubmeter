@@ -62,7 +62,8 @@ export async function createClientCheckout(client) {
   client.testClockId = clock.id;
   client.stripeCustomerId = customer.id;
 
-  const base = process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:3000';
+  const base = process.env.BASE_URL || process.env.RENDER_EXTERNAL_URL
+    || (process.env.RAILWAY_PUBLIC_DOMAIN && `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`) || 'http://localhost:3000';
   const common = {
     customer: customer.id,
     success_url: `${base}/checkout/return?session_id={CHECKOUT_SESSION_ID}`,
