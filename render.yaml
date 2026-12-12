@@ -1,22 +1,17 @@
 # Render Blueprint: New > Blueprint > pick this repo.
+# Free plan: no persistent disk, so data resets on redeploy or when the instance sleeps.
 services:
   - type: web
     name: dubmeter
     runtime: node
-    plan: starter            # persistent disks need a paid instance
+    plan: free
     region: singapore
     buildCommand: npm ci
     startCommand: npm start
     healthCheckPath: /healthz
-    disk:
-      name: dubmeter-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: "24"
-      - key: DATA_DIR
-        value: /var/data
       - key: GEMINI_MODEL
         value: gemini-3.6-flash
       - key: STRIPE_SECRET_KEY
