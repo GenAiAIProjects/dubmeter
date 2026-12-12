@@ -1,0 +1,23 @@
+{
+  "name": "dubmeter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Indic dubbing billed by the finished minute, with dub memory. Built on Stripe Billing.",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "setup:stripe": "node scripts/setup-stripe.js",
+    "check:keys": "node scripts/check-keys.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^4.22.3",
+    "fastest-levenshtein": "^1.0.16",
+    "multer": "^2.5.0",
+    "stripe": "^23.3.0"
+  }
+}

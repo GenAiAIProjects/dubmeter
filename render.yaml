@@ -1,0 +1,29 @@
+# Render Blueprint: New > Blueprint > pick this repo.
+services:
+  - type: web
+    name: dubmeter
+    runtime: node
+    plan: starter            # persistent disks need a paid instance
+    region: singapore
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    disk:
+      name: dubmeter-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: DATA_DIR
+        value: /var/data
+      - key: GEMINI_MODEL
+        value: gemini-3.6-flash
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
