@@ -47,6 +47,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 1.5rem 2rem 4rem; }
 @media (max-width: 860px) { .g2, .g3, .g4 { grid-template-columns: 1fr; } main { padding: 1rem; } }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; }
 .card + .card, .section { margin-top: 1rem; }
+.grid > .card { margin-top: 0; }
 .row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
 .spread { justify-content: space-between; }
 

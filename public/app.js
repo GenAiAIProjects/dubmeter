@@ -119,6 +119,18 @@ async function homeView() {
     and pay only for approved audio. Lines you've already dubbed in earlier episodes come from your dub memory at a fraction of the price.</p>
   </section>
 
+  <div class="card callout" style="margin-bottom:1rem">
+    <h3>Try it with our sample episodes</h3>
+    <p class="small" style="margin:.3rem 0 .5rem">Two short English lessons from a fictional US academy. Both start with the same intro.
+      Download them: <b><a href="/samples/northwind-ep1-lists.wav" download>Episode 1: Lists</a> · <a href="/samples/northwind-ep2-for-loops.wav" download>Episode 2: For loops</a></b></p>
+    <ol class="small" style="margin:0;padding-left:1.2rem;line-height:1.7">
+      <li>Start as a client below. Pay in Checkout with <span class="mono">4242 4242 4242 4242</span>, any future date, any CVC, and a non-Indian billing address (e.g. 510 Townsend St, San Francisco, CA 94103, US).</li>
+      <li>Upload Episode 1 with names and terms <span class="mono">Northwind Academy, Priya, Python</span>. Approve the quote, review, then deliver.</li>
+      <li>Upload Episode 2: the repeated intro and outro come back as <b>MEMORY</b> at a fraction of the price.</li>
+      <li>On your dashboard press <b>Close the month</b> to see the invoice, credits and card charge.</li>
+    </ol>
+  </div>
+
   <div class="grid g3">
     <div class="card rule"><h3>Memory you can check</h3><p class="muted small">Repeated lines (intros, outros, sponsor reads) are matched by text hash and edit distance, with no AI deciding.
       Every discounted line shows the episode and line it matched.</p></div>
@@ -267,6 +279,7 @@ function newJobForm(client) {
     ${disabled ? '<p class="callout small">Finish Stripe Checkout to activate this account before ordering.</p>' : ''}
     <label>Episode title</label><input type="text" name="title" placeholder="Ep 2: Arrays and loops" required />
     <label>Video or audio (English, up to 18 MB)</label><input type="file" name="media" accept="video/*,audio/*" required />
+    <p class="small muted" style="margin:.35rem 0 0">No file handy? Download a sample: <a href="/samples/northwind-ep1-lists.wav" download>Episode 1: Lists</a> · <a href="/samples/northwind-ep2-for-loops.wav" download>Episode 2: For loops</a></p>
     <label>Names and terms <span class="muted small">(brand, people, products, so they're heard and spelled the same every episode)</span></label>
     <input type="text" name="terms" placeholder="Northwind Academy, Priya, Python" value="${esc((client.terms || []).join(', '))}" />
     <label>Languages</label>
