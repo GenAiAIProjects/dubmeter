@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db, save, newId, logActivity, UPLOAD_DIR, AUDIO_DIR, MIX_DIR } from './store.js';
 import { LANGUAGES, BANDS } from './config.js';
-import { transcribe, qcCheck } from './pipeline/gemini.js';
-import { translate, speak } from './pipeline/sarvam.js';
+import * as gemini from './pipeline/gemini.js';
+import { translate, speak, transcribeFile as sarvamTranscribe, qcCheck as sarvamQc } from './pipeline/sarvam.js';
 import { normalize, hashText, match } from './pipeline/memory.js';
 import { parseWav, assembleTrack } from './pipeline/wav.js';
 import { rateTable, ensureLanguages, reportUsage, creditSegment } from './billing.js';
@@ -22,6 +22,22 @@ async function pool(items, size, fn) {
   await Promise.all(workers);
 }
 
+// Sarvam first, Gemini as backup. Logs which provider did the work.
+async function firstOk(job, label, attempts) {
+  let lastErr;
+  for (const [name, fn] of attempts) {
+    try {
+      const result = await fn();
+      return { result, provider: name };
+    } catch (e) {
+      lastErr = e;
+      console.warn(`[job ${job.id}] ${label} via ${name} failed:`, e.message);
+      step(job, `${label}: ${name} unavailable (${e.message.slice(0, 120)}). Trying backup...`);
+    }
+  }
+  throw lastErr;
+}
+
 function step(job, message) {
   job.log.push({ at: Date.now(), message });
   save();
@@ -36,7 +52,7 @@ function fail(job, err) {
 
 // ---------- 1. Upload + transcribe + match + quote ----------
 
-export function createJob(client, { title, filePath, mimeType, languages, rush }) {
+export function createJob(client, { title, filePath, mimeType, languages, rush, terms = [] }) {
   const job = {
     id: newId('job'),
     clientId: client.id,
@@ -46,6 +62,7 @@ export function createJob(client, { title, filePath, mimeType, languages, rush }
     mimeType,
     languages,
     rush: !!rush,
+    terms,
     status: 'transcribing',
     createdAt: Date.now(),
     segments: [],
@@ -53,20 +70,23 @@ export function createJob(client, { title, filePath, mimeType, languages, rush }
     log: [],
   };
   db.jobs[job.id] = job;
-  step(job, 'Uploaded. Transcribing with Gemini...');
+  step(job, 'Uploaded. Transcribing with Sarvam (Gemini as backup)...');
   analyze(job).catch((e) => fail(job, e));
   return job;
 }
 
 async function analyze(job) {
-  const buf = fs.readFileSync(job.videoFile);
-  const segs = await transcribe(buf, job.mimeType);
+  const { result: segs, provider } = await firstOk(job, 'Transcription', [
+    ['Sarvam Saaras', () => sarvamTranscribe(job.videoFile, job.terms)],
+    ['Gemini', () => gemini.transcribe(fs.readFileSync(job.videoFile), job.mimeType, job.terms)],
+  ]);
   if (!segs.length) throw new Error('No speech found in the file');
+  job.transcribedBy = provider;
   job.segments = segs.map((s, idx) => {
     const norm = normalize(s.text);
     return { idx, ...s, norm, hash: hashText(norm) };
   });
-  step(job, `Transcribed ${segs.length} segments. Matching against dub memory...`);
+  step(job, `Transcribed ${segs.length} segments with ${provider}. Matching against dub memory...`);
   await requote(job);
   job.status = 'quoted';
   step(job, 'Quote ready. Waiting for client approval.');
@@ -153,9 +173,14 @@ async function dub(job) {
     }));
     let qc = new Map();
     try {
-      qc = await qcCheck(name, toCheck);
+      const out = await firstOk(job, `${name} QC`, [
+        ['Sarvam chat', () => sarvamQc(name, toCheck)],
+        ['Gemini', () => gemini.qcCheck(name, toCheck)],
+      ]);
+      qc = out.result;
+      if (toCheck.length) step(job, `${name}: QC by ${out.provider}.`);
     } catch (e) {
-      step(job, `${name}: QC check unavailable (${e.message}). Review manually.`);
+      step(job, `${name}: QC check unavailable (${e.message.slice(0, 120)}). Review manually.`);
     }
     for (const l of L.lines) {
       if (l.reused) {

@@ -1,12 +1,30 @@
-// Gemini (REST generateContent): transcription with timestamps, and QC
-// back-translation. Gemini never sets a price: it only produces text and flags.
+// Gemini (REST generateContent): backup for transcription and QC when Sarvam
+// is unavailable. Gemini never sets a price: it only produces text and flags.
 
-const model = () => process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+const models = () => [
+  process.env.GEMINI_MODEL || 'gemini-3.6-flash',
+  process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite',
+].filter((m, i, a) => m && a.indexOf(m) === i);
 
+// Tries each model in turn; an overloaded model (429/503) falls through to the next.
 async function generateJSON(parts, schema) {
+  let lastErr;
+  for (const m of models()) {
+    try {
+      return await generateWith(m, parts, schema);
+    } catch (e) {
+      lastErr = e;
+      if (!e.retryable) throw e;
+      console.warn(`[gemini] ${m} unavailable, trying next model: ${e.message}`);
+    }
+  }
+  throw lastErr;
+}
+
+async function generateWith(model, parts, schema) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error('GEMINI_API_KEY is not set');
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model()}:generateContent`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(url, {
       method: 'POST',
@@ -22,11 +40,12 @@ async function generateJSON(parts, schema) {
       if (!text) throw new Error(`Gemini returned no text (${json.candidates?.[0]?.finishReason || 'unknown'})`);
       return JSON.parse(text);
     }
-    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+    const retryable = res.status === 429 || res.status >= 500;
+    if (retryable && attempt < 2) {
       await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
       continue;
     }
-    throw new Error(`Gemini ${res.status}: ${json?.error?.message || JSON.stringify(json)}`);
+    throw Object.assign(new Error(`Gemini ${model} ${res.status}: ${json?.error?.message || JSON.stringify(json)}`), { retryable });
   }
 }
 
@@ -49,7 +68,7 @@ const TRANSCRIPT_SCHEMA = {
   required: ['segments'],
 };
 
-export async function transcribe(buffer, mimeType) {
+export async function transcribe(buffer, mimeType, keyterms = []) {
   const out = await generateJSON(
     [
       { inline_data: { mime_type: mimeType, data: buffer.toString('base64') } },
@@ -59,7 +78,8 @@ export async function transcribe(buffer, mimeType) {
           'Split it into segments that are each one complete sentence or clause, 2-12 seconds long and at most 220 characters. ' +
           'Give start and end in seconds (decimals allowed) measured from the start of the file. ' +
           'Write the exact words spoken, with no speaker labels and nothing for music or silence. ' +
-          'If the same sentence is spoken again later, transcribe it the same way each time.',
+          'If the same sentence is spoken again later, transcribe it the same way each time.' +
+          (keyterms.length ? ` These names and terms appear in the audio; spell them exactly like this: ${keyterms.join(', ')}.` : ''),
       },
     ],
     TRANSCRIPT_SCHEMA,

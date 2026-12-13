@@ -181,7 +181,11 @@ app.post('/api/clients/:id/jobs', requireClient, (req, res, next) => {
   if (!req.file) throw new Error('Attach a video or audio file (max 18 MB)');
   const languages = [].concat(req.body.languages || []).flatMap((l) => l.split(',')).filter((l) => LANGUAGES[l]);
   if (!languages.length) throw new Error('Pick at least one language');
+  // Names and terms for the speech model, e.g. "Northwind Academy, Priya". Remembered per client.
+  const terms = String(req.body.terms || '').split(',').map((t) => t.trim().slice(0, 64)).filter(Boolean).slice(0, 50);
+  client.terms = terms;
   const job = createJob(client, {
+    terms,
     title: req.body.title,
     filePath: req.file.path,
     mimeType: req.file.mimetype,

@@ -267,6 +267,8 @@ function newJobForm(client) {
     ${disabled ? '<p class="callout small">Finish Stripe Checkout to activate this account before ordering.</p>' : ''}
     <label>Episode title</label><input type="text" name="title" placeholder="Ep 2: Arrays and loops" required />
     <label>Video or audio (English, up to 18 MB)</label><input type="file" name="media" accept="video/*,audio/*" required />
+    <label>Names and terms <span class="muted small">(brand, people, products, so they're heard and spelled the same every episode)</span></label>
+    <input type="text" name="terms" placeholder="Northwind Academy, Priya, Python" value="${esc((client.terms || []).join(', '))}" />
     <label>Languages</label>
     <div class="checks">${Object.entries(catalog.languages).map(([code, l]) => `<label class="check"><input type="checkbox" name="languages" value="${code}" ${client.languages.includes(code) ? 'checked' : ''}/> ${l.name}</label>`).join('')}</div>
     <label class="check" style="margin-top:.8rem;display:inline-flex"><input type="checkbox" name="rush" /> Rush (24h) +${perMin(catalog.rushCents)}</label>
@@ -311,7 +313,7 @@ async function jobView(id, token) {
       <div class="row spread"><h1>${esc(job.title)}</h1><div>${statusPill(job.status)}</div></div>
       <div class="steps">${STEPS.map((s, i) => `<span class="${i < si ? 'done' : i === si ? 'now' : ''}">${STEP_LABEL[s]}</span>`).join('')}</div>
       ${job.status === 'failed' ? `<div class="card"><h2>Job failed</h2><p class="muted">${esc(job.error)}</p></div>` : ''}
-      ${working ? `<div class="card"><h2><span class="spinner"></span> ${job.status === 'transcribing' ? 'Transcribing with Gemini' : 'Translating and voicing with Sarvam'}</h2>
+      ${working ? `<div class="card"><h2><span class="spinner"></span> ${job.status === 'transcribing' ? 'Transcribing the English audio' : 'Translating and voicing with Sarvam'}</h2>
         <div class="log">${job.log.map((l) => `<div>${ago(l.at)} · ${esc(l.message)}</div>`).join('')}</div></div>` : ''}
       ${job.status === 'quoted' ? quoteSection(job) : ''}
       ${['review', 'delivered', 'paid'].includes(job.status) ? playerSection(job, listen) + linesSection(job, curLang) + billedSection(job) : ''}
